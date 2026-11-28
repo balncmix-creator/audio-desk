@@ -127,6 +127,34 @@ $("launcherThemeGrid").addEventListener("click",e=>{
  closeCustomize();
 });
 const lockWallpaperPref="ad_apply_lock_wallpaper_v1";
+const studioPackBaseCount=WALLPAPERS.length;
+let studioPackReceived=false;
+window.receiveStudioWallpaperPack=function(items){
+ if(!Array.isArray(items))return;
+ const prior=deskStorage.getItem("ar_wallpaper_v1");
+ WALLPAPERS.splice(studioPackBaseCount);
+ for(const item of items){
+  if(/^(studio|motion)-[a-z-]+$/.test(item.id)&&item.src==="/approved-wallpapers/"+item.id+".webp")
+   WALLPAPERS.push(item);
+ }
+ if(!studioPackReceived){
+  studioPackReceived=true;
+  const n=Number(prior);
+  if(prior!==null&&Number.isInteger(n)&&n>=0&&n<WALLPAPERS.length&&n!==selectedWallpaper){selectedWallpaper=n;applyWallpaper()}
+ }
+ if(selectedWallpaper>=WALLPAPERS.length){selectedWallpaper=0;applyWallpaper()}
+ const button=document.getElementById("studioWallpaperImport");
+ if(button)button.textContent=items.length?"Studio Minimal + Sound in Motion · installed":"Import Studio Minimal + Sound in Motion ZIP";
+ if(!document.getElementById("launcherWallpaperDialog").hidden)renderWallpaperPicker();
+};
+if(typeof window.AudioDesk?.importStudioWallpaperPack==="function"){
+ const button=document.createElement("button");
+ button.id="studioWallpaperImport";button.type="button";button.className="launcher-options-action";
+ button.textContent="Import Studio Minimal + Sound in Motion ZIP";
+ button.onclick=()=>window.AudioDesk.importStudioWallpaperPack();
+ document.getElementById("wallpaperGrid").before(button);
+ window.AudioDesk.requestStudioWallpaperPack?.();
+}
 function openWallpaperPicker(){
  if(launcherTheme==="extreme")return;
  // New users default to both screens. Respect a deliberate opt-out across sessions.
@@ -144,7 +172,7 @@ function renderWallpaperPicker(){
  gallery.innerHTML=WALLPAPERS.map((wallpaper,i)=>
   '<button type="button" class="wallpaper-choice" data-wallpaper="'+i+'" aria-pressed="'+(!customWallpaperSelected&&selectedWallpaper===i)+'">'+
   '<img class="wallpaper-thumb" src="'+wallpaper.thumb+'" alt="" loading="lazy" decoding="async" width="180" height="400">'+
-  '<span>'+wallpaper.name+'</span><small>'+(wallpaper.motion==="none"?"Static · effects available":wallpaper.motion+" animation")+'</small></button>').join("");
+  '<span>'+wallpaper.name+'</span><small>'+(wallpaper.collection|| (wallpaper.motion==="none"?"Static · effects available":wallpaper.motion+" animation"))+'</small></button>').join("");
  gallery.scrollLeft=previousScroll;
  $("wallpaperEffectSelect").value=wallpaperEffectChoice;
  $("customWallpaperCrop").hidden=!customWallpaperSelected;
