@@ -61,6 +61,7 @@ class MainActivity : Activity() {
     private lateinit var nativeSpectrumPlot: NativeSpectrumPlot
     private lateinit var nativeMusicWidget: NativeMusicWidget
     private lateinit var nativeWidgetEditor: NativeWidgetEditor
+    private val recentNotifications by lazy { NativeRecentNotifications(this) }
     private var nativeEditorScale=1f
     private lateinit var radialFiles: RadialFileSupport
     private lateinit var youtubeWidget: YouTubeWidgetPanel
@@ -744,6 +745,31 @@ class MainActivity : Activity() {
             }
         }
 
+        @JavascriptInterface fun recentNotificationSettings() {
+            runOnUiThread {
+                if (!destroyed && !pixelBarSuspended && browserPanel.visibility!=View.VISIBLE)
+                    recentNotifications.settings { appWebView.evaluateJavascript("window.audioDeskRefreshRecentNotifications?.()",null) }
+            }
+        }
+        @JavascriptInterface fun requestRecentNotifications(packagesJson:String) {
+            if(packagesJson.length>8192)return
+            runOnUiThread {
+                if(destroyed||pixelBarSuspended||browserPanel.visibility==View.VISIBLE||!::launcherSupport.isInitialized)return@runOnUiThread
+                val packages=try{
+                    val arr=org.json.JSONArray(packagesJson)
+                    (0 until minOf(arr.length(),24)).mapNotNull{arr.optString(it).takeIf{pkg->pkg.length in 1..180&&pkg.matches(Regex("[A-Za-z0-9_.]+"))&&launcherSupport.hasLaunchablePackage(pkg)}}.toSet()
+                }catch(_:Exception){emptySet<String>()}
+                val data=recentNotifications.previews(packages)
+                appWebView.evaluateJavascript("window.receiveRecentNotifications?.(JSON.parse("+JSONObject.quote(data.toString())+"))",null)
+            }
+        }
+        @JavascriptInterface fun replyToRecentNotification(pkg:String,key:String){
+            if(pkg.length>180||key.length>1024)return
+            runOnUiThread{
+                if(!destroyed&&!pixelBarSuspended&&browserPanel.visibility!=View.VISIBLE&&launcherSupport.hasLaunchablePackage(pkg))
+                    recentNotifications.reply(pkg,key){appWebView.evaluateJavascript("window.audioDeskRefreshRecentNotifications?.()",null)}
+            }
+        }
         @JavascriptInterface fun requestMediaAccess() {
             runOnUiThread {
                 if (!destroyed && ::mediaWidgetSupport.isInitialized)
