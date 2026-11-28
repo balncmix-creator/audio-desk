@@ -45,6 +45,9 @@ class NativeDeskActivity:Activity(){
     private lateinit var systemWallpaper:SystemWallpaperInstaller
     private lateinit var apps:HomeLauncherSupport
     private lateinit var media:MediaWidgetSupport
+    private val recentNotifications by lazy{NativeRecentNotifications(this)}
+    private var notificationStamp=""
+    private var notificationTick=0
     private lateinit var agenda:AgendaSupport
     private lateinit var acoustics:AcousticMeterSupport
     private lateinit var spectrum:AudioSpectrumSupport
@@ -107,6 +110,7 @@ class NativeDeskActivity:Activity(){
         override fun run(){
             if(!foreground||currentPage!="home")return
             updateClock();updateMedia(media.state())
+            if(++notificationTick%4==0&&recentNotifications.enabled)renderFavorites(false)
             handler.postDelayed(this,1000)
         }
     }
@@ -225,7 +229,7 @@ class NativeDeskActivity:Activity(){
                 }
                 "music"->musicCard(t.h>=4,t.w==2)
                 "agenda"->agendaCard()
-                "favorites"->card("RECENT APPS","favorites").apply{favorites=column();addView(favorites,LinearLayout.LayoutParams(-1,0,1f))}
+                "favorites"->card("RECENT APPS","favorites").apply{favorites=column();notificationStamp="";addView(ScrollView(this@NativeDeskActivity).apply{isVerticalScrollBarEnabled=false;addView(favorites,FrameLayout.LayoutParams(-1,-2))},LinearLayout.LayoutParams(-1,0,1f))}
                 "spl"->splCard()
                 "mic"->micCard()
                 else->card(t.id,t.id)
@@ -450,12 +454,27 @@ class NativeDeskActivity:Activity(){
         }
     }
     private fun updateClock(){val now=Date();clock?.text=DateFormat.getTimeInstance(DateFormat.SHORT).format(now);date?.text=DateFormat.getDateInstance(DateFormat.FULL).format(now)}
-    private fun renderFavorites(){
-        val box=favorites?:return;box.removeAllViews()
+    private fun renderFavorites(force:Boolean=true){
+        val box=favorites?:return
         val rows=recent.take(6).ifEmpty{all.take(6)}
-        for(group in rows.chunked(3)){
-            val line=row(*group.map{app->control(app.label){apps.launch(app.pkg,app.activity)}.apply{setOnLongClickListener{appActions(app);true}}}.toTypedArray())
-            box.add(line,37)
+        val data=if(foreground)recentNotifications.previews(rows.map{it.pkg}.toSet()) else JSONObject()
+        val groups=data.optJSONObject("groups")?:JSONObject()
+        val stamp=rows.joinToString{it.key}+groups.toString()
+        if(!force&&stamp==notificationStamp)return
+        notificationStamp=stamp;box.removeAllViews()
+        if(groups.length()==0){
+            for(group in rows.chunked(3)){
+                val line=row(*group.map{app->control(app.label){apps.launch(app.pkg,app.activity)}.apply{setOnLongClickListener{appActions(app);true}}}.toTypedArray())
+                box.add(line,37)
+            }
+            return
+        }
+        for(app in rows){
+            box.add(control(app.label){apps.launch(app.pkg,app.activity)}.apply{gravity=Gravity.START or Gravity.CENTER_VERTICAL;setOnLongClickListener{appActions(app);true}},35)
+            val n=groups.optJSONArray(app.pkg)?.optJSONObject(0)?:continue
+            box.add(text(n.optString("title").ifBlank{"Notification"},12f).apply{typeface=Typeface.DEFAULT_BOLD;maxLines=1},19)
+            box.add(text(n.optString("text"),11f).apply{setTextColor(theme.muted);maxLines=2},31)
+            if(n.optBoolean("reply"))box.add(control("Reply"){recentNotifications.reply(app.pkg,n.optString("key")){renderFavorites()}},32)
         }
     }
     private fun refreshApps(){
@@ -548,7 +567,7 @@ class NativeDeskActivity:Activity(){
         if(!splOn){splText?.text="— dBFS";splBar?.progress=0}
     }
     private fun settings(){
-        val options=arrayOf("Warm Minimal","Studio Graphite","Choose bundled wallpaper","Choose your photo","Reset widget layout","Existing launcher")
+        val options=arrayOf("Warm Minimal","Studio Graphite","Choose bundled wallpaper","Choose your photo","Reset widget layout","Existing launcher","Recent app notifications")
         AlertDialog.Builder(this).setTitle("Native Home settings").setItems(options){_,i->
             when(i){
                 0,1->{prefs.edit().putString("theme",if(i==0)"warm" else "graphite").apply();refreshTheme();showHome()}
@@ -560,6 +579,7 @@ class NativeDeskActivity:Activity(){
                 3->{startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="image/*";addCategory(Intent.CATEGORY_OPENABLE);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)},73)}
                 4->{tiles=NativeDeskLayout.defaults;saveLayout();showHome()}
                 5->startActivity(Intent(this,MainActivity::class.java))
+                6->recentNotifications.settings{renderFavorites()}
             }
         }.show()
     }
@@ -586,7 +606,7 @@ class NativeDeskActivity:Activity(){
         if(request==72){if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED){splOn=false;micOn=false;fftOn=false};if(currentPage=="home")showHome()}
     }
     override fun onResume(){super.onResume();foreground=true;refreshApps();agenda.refresh();if(currentPage=="home"){handler.removeCallbacks(ticker);handler.post(ticker);syncAudio()}}
-    override fun onPause(){foreground=false;leaveHome();super.onPause()}
+    override fun onPause(){foreground=false;notificationStamp="";if(currentPage=="home")renderFavorites();leaveHome();super.onPause()}
     override fun onBackPressed(){if(editingId!=null){finishEdit(false);return};if(currentPage!="home"){hideKeyboard();showHome()}else super.onBackPressed()}
     override fun onDestroy(){if(::editor.isInitialized)editor.close();closed=true;generation++;handler.removeCallbacksAndMessages(null);acoustics.stop();spectrum.close();agenda.close();apps.close();wallpaper.close();systemWallpaper.close();background.setImageDrawable(null);wallpaperBitmap?.recycle();super.onDestroy()}
 }
