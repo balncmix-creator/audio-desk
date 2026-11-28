@@ -14,8 +14,9 @@ internal class NativeDeskWallpaper(private val activity:Activity){
     private val generation=AtomicInteger()
     private val prefs=activity.getSharedPreferences("native_desk",0)
     private var closed=false
-    val bundled:List<String> get()=activity.assets.list("wallpapers").orEmpty()
-        .filter{it.endsWith(".webp")}.sorted()
+    private val pack=StudioWallpaperPack(activity)
+    val bundled:List<String> get()=(activity.assets.list("wallpapers").orEmpty()
+        .filter{it.endsWith(".webp")}+if(pack.installed())StudioWallpaperPack.entries.keys.map{"$it.webp"}else emptyList()).distinct().sorted()
     fun selection()=prefs.getString("wallpaper","").orEmpty()
     fun select(value:String){prefs.edit().putString("wallpaper",value).apply()}
     fun load(value:String,callback:(Bitmap?,Int?)->Unit){
@@ -25,7 +26,7 @@ internal class NativeDeskWallpaper(private val activity:Activity){
             var bitmap:Bitmap?=null
             try{
                 fun open()=if(value.startsWith("content:"))activity.contentResolver.openInputStream(Uri.parse(value))
-                    else if(value in bundled)activity.assets.open("wallpapers/"+value)else null
+                    else if(value in bundled)pack.image(value.removeSuffix(".webp"))?.inputStream()?:activity.assets.open("wallpapers/"+value)else null
                 val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                 open()?.use{BitmapFactory.decodeStream(it,null,opts)}
                 if(opts.outWidth>0&&opts.outHeight>0){
