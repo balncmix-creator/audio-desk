@@ -47,7 +47,7 @@ internal class NativeMusicWidget(
     private fun localAction(name:String) {
         web.evaluateJavascript("window.audioDeskNativeMusicAction&&window.audioDeskNativeMusicAction("+JSONObject.quote(name)+")",null)
     }
-    private val title=label("Music controls",14f).apply{typeface=Typeface.create("sans-serif-medium",0)}
+    private val title=label("Music player",15f).apply{typeface=Typeface.create("sans-serif-medium",0)}
     private val artist=label("Connect a compatible player",11f)
     private fun transportIcon(kind:String,action:()->Unit)=NativeMusicControl(activity,kind).apply{setOnClickListener{action()}}
     private val previous=transportIcon("previous"){transport("previous")}
@@ -66,12 +66,15 @@ internal class NativeMusicWidget(
     private val graph=Spectrum()
     private val meta=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_VERTICAL;addView(title,LinearLayout.LayoutParams(-1,dp(20)));addView(artist,LinearLayout.LayoutParams(-1,dp(15)))}
     private val transportRow=LinearLayout(activity).apply{
-        orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
-        for(v in listOf(previous,play,next,connect))addView(v,LinearLayout.LayoutParams(0,-1,1f).apply{leftMargin=dp(2);rightMargin=dp(2)})
+        orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER
+        for(v in listOf(previous,play,next))addView(v,LinearLayout.LayoutParams(dp(38),dp(38)).apply{leftMargin=dp(4);rightMargin=dp(4)})
+        addView(connect,LinearLayout.LayoutParams(-2,dp(30)))
     }
     private val actions=LinearLayout(activity).apply{
-        orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
-        for(v in listOf(enable,projection,settings))addView(v,LinearLayout.LayoutParams(0,-1,1f))
+        orientation=LinearLayout.HORIZONTAL;gravity=Gravity.END or Gravity.CENTER_VERTICAL
+        for(v in listOf(enable,projection,settings))addView(v,LinearLayout.LayoutParams(-2,dp(26)).apply{leftMargin=dp(5)})
+        for(v in listOf(enable,projection)){v.setPadding(dp(10),0,dp(10),0)}
+        settings.layoutParams=LinearLayout.LayoutParams(dp(30),dp(30)).apply{leftMargin=dp(5)}
     }
     private val seekRow=LinearLayout(activity).apply{
         orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
@@ -80,6 +83,7 @@ internal class NativeMusicWidget(
     private var duration=0L
     private var seeking=false
     private var mode=""
+    private var layoutKey=""
     private var palette=""
     private var state=JSONObject()
     init {
@@ -99,34 +103,49 @@ internal class NativeMusicWidget(
     fun mediaState(j:JSONObject){
         state=j
         val enabled=j.optBoolean("enabled");val available=j.optBoolean("available");val playing=j.optBoolean("playing")
-        set(title,if(available)j.optString("title").ifBlank{"Music controls"}else "Music controls")
+        set(title,if(available)j.optString("title").ifBlank{"Music player"}else "Music player")
         set(artist,if(available)j.optString("artist").ifBlank{j.optString("app")}else if(enabled)"No active player" else "Connect a compatible player")
         play.setPlaying(playing)
         previous.isEnabled=available&&j.optBoolean("canPrevious");next.isEnabled=available&&j.optBoolean("canNext");play.isEnabled=available&&j.optBoolean("canToggle")
         for(v in listOf(previous,play,next))v.alpha=if(v.isEnabled)1f else .38f
         connect.visibility=if(enabled)View.GONE else View.VISIBLE
+        previous.visibility=if(enabled&&mode!="mini")View.VISIBLE else View.GONE
+        next.visibility=if(enabled&&mode!="mini")View.VISIBLE else View.GONE
+        play.visibility=if(enabled)View.VISIBLE else View.GONE
         duration=j.optLong("durationMs",0).coerceAtLeast(0)
         val pos=j.optLong("positionMs",-1)
         seekRow.visibility=if(mode=="full"&&duration>0&&pos>=0)View.VISIBLE else View.GONE
         seekBar.isEnabled=j.optBoolean("canSeek")&&duration>0
         if(!seeking){seekBar.progress=if(duration>0&&pos>=0)(pos.toDouble()/duration*1000).roundToInt().coerceIn(0,1000)else 0;set(time,format(pos)+" / "+format(duration))}
     }
-    private fun layoutFor(nextMode:String){
-        if(nextMode==mode)return
-        mode=nextMode
+    private fun layoutFor(nextMode:String,width:Int,height:Int){
+        val key=nextMode+":"+width/dp(8).coerceAtLeast(1)+":"+height/dp(8).coerceAtLeast(1)
+        if(key==layoutKey)return
+        layoutKey=key;mode=nextMode
         body.removeAllViews()
         val full=mode=="full"
-        body.orientation=if(mode=="horizontal")LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        val pad=if(full)8 else 4;body.setPadding(dp(pad),dp(pad),dp(pad),dp(pad))
+        val narrow=width<dp(190)
+        val horizontal=mode=="horizontal"
+        val vertical=mode=="vertical"
+        body.orientation=if(horizontal)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        body.gravity=Gravity.CENTER
+        val pad=if(full)12 else 4
+        body.setPadding(dp(pad),dp(pad),dp(pad),dp(pad))
+        val size=when{vertical->minOf(dp(34),(height-dp(28))/3).coerceAtLeast(dp(18));horizontal->minOf(dp(34),(width-dp(16))/5).coerceAtLeast(dp(20));narrow->minOf(dp(34),(width-dp(32))/3).coerceAtLeast(dp(20));else->dp(38)}
+        transportRow.orientation=if(vertical)LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        for(v in listOf(previous,play,next))v.layoutParams=LinearLayout.LayoutParams(size,size).apply{if(!vertical){leftMargin=dp(3);rightMargin=dp(3)}}
+        connect.layoutParams=LinearLayout.LayoutParams(-2,dp(30))
+        connect.setPadding(dp(9),0,dp(9),0)
         fun add(v:View,h:Int){body.addView(v,LinearLayout.LayoutParams(-1,dp(h)))}
         when(mode){
-            "full"->{add(meta,35);body.addView(graph,LinearLayout.LayoutParams(-1,0,1f));add(actions,28);add(status,15);add(seekRow,22);add(transportRow,34)}
-            "horizontal"->{body.addView(meta,LinearLayout.LayoutParams(0,-1,1f));body.addView(transportRow,LinearLayout.LayoutParams(0,-1,1f))}
-            "compact","vertical"->{body.addView(meta,LinearLayout.LayoutParams(-1,0,1f));add(transportRow,32)}
+            "full"->{add(meta,35);body.addView(graph,LinearLayout.LayoutParams(-1,0,1f).apply{topMargin=dp(5);bottomMargin=dp(4)});add(actions,30);add(status,15);add(seekRow,22);add(transportRow,42)}
+            "horizontal"->{body.addView(meta,LinearLayout.LayoutParams(0,-1,1f));body.addView(transportRow,LinearLayout.LayoutParams(-2,-1))}
+            "vertical"->{add(meta,23);body.addView(transportRow,LinearLayout.LayoutParams(-1,0,1f))}
+            "compact"->{body.addView(meta,LinearLayout.LayoutParams(-1,0,1f));add(transportRow,38)}
             "transport","mini"->{body.addView(transportRow,LinearLayout.LayoutParams(-1,0,1f))}
-            else->{add(meta,35);add(transportRow,32)}
+            else->{add(meta,35);add(transportRow,38)}
         }
-        artist.visibility=if(mode=="vertical")View.GONE else View.VISIBLE
+        artist.visibility=if(vertical||mode=="compact")View.GONE else View.VISIBLE
         mediaState(state)
     }
     fun hide(){slot.visibility=View.GONE}
@@ -148,7 +167,7 @@ internal class NativeMusicWidget(
         fun place(v:View,p:FrameLayout.LayoutParams){val old=v.layoutParams as? FrameLayout.LayoutParams;if(old==null||old.width!=p.width||old.height!=p.height||old.leftMargin!=p.leftMargin||old.topMargin!=p.topMargin)v.layoutParams=p}
         place(slot,FrameLayout.LayoutParams(right-left,lower-upper).apply{leftMargin=wp[0]-rp[0]+left;topMargin=wp[1]-rp[1]+upper})
         place(body,FrameLayout.LayoutParams(fw,fh).apply{leftMargin=fx-left;topMargin=fy-upper})
-        layoutFor(j.optString("layout","full"))
+        layoutFor(j.optString("layout","full"),fw,fh)
         val key=listOf("panel","ink","muted","accent","control","controlInk","radius","surfaceInWeb").joinToString("|"){j.optString(it)}
         val ink=color(j,"ink",Color.WHITE);val accent=color(j,"accent",ink);val muted=color(j,"muted",ink)
         if(key!=palette){
@@ -159,13 +178,13 @@ internal class NativeMusicWidget(
             body.background=bg(if(j.optBoolean("surfaceInWeb"))Color.TRANSPARENT else panel,radius);body.clipToOutline=true
             for(v in labels)v.setTextColor(ink)
             artist.setTextColor(muted);status.setTextColor(muted);time.setTextColor(muted)
-            for(v in buttons){v.background=bg(color(j,"control",Color.TRANSPARENT),dp(8).toFloat());v.setTextColor(color(j,"controlInk",ink))}
+            for(v in buttons){v.background=bg(if(v===connect)color(j,"control",Color.TRANSPARENT) else (ink and 0x00ffffff) or 0x10000000,dp(8).toFloat());v.setTextColor(if(v===connect)color(j,"controlInk",ink)else ink)}
             for(v in listOf(previous,play,next))v.setPalette(ink,accent,panel)
             seekBar.progressTintList=ColorStateList.valueOf(accent);seekBar.thumbTintList=ColorStateList.valueOf(accent)
         }
         enable.visibility=if(j.optBoolean("enable"))View.VISIBLE else View.GONE
         projection.visibility=if(j.optBoolean("projection"))View.VISIBLE else View.GONE
-        set(status,j.optString("status"))
+        set(status,j.optString("status").replace("Silent or paused · waveform at rest","Spectrum idle"))
         graph.update(j,accent)
         slot.visibility=View.VISIBLE
     }
@@ -183,7 +202,7 @@ internal class NativeMusicWidget(
         }
         override fun onDraw(c:Canvas){
             super.onDraw(c);if(width<10||height<10)return
-            val w=width.toFloat();val h=height.toFloat();val bottom=h-dp(12)
+            val w=width.toFloat();val h=height.toFloat();val bottom=h-dp(15)
             paint.color=ink;paint.strokeWidth=density.coerceAtLeast(1f);paint.style=Paint.Style.FILL
             if(wave){
                 paint.alpha=40;c.drawLine(0f,h/2,w,h/2,paint)
@@ -199,7 +218,7 @@ internal class NativeMusicWidget(
             paint.alpha=65;c.drawLine(0f,bottom,w,bottom,paint);paint.textSize=dp(9).toFloat();paint.textAlign=Paint.Align.CENTER
             for((f,s)in listOf(100.0 to "100",1000.0 to "1k",10000.0 to "10k")){
                 val x=((ln(f)-ln(42.0))/(ln(10500.0)-ln(42.0))*w).toFloat().coerceIn(dp(12).toFloat(),(w-dp(12)).coerceAtLeast(dp(12).toFloat()))
-                paint.alpha=30;c.drawLine(x,0f,x,bottom,paint);paint.alpha=180;c.drawText(s,x,h-2,paint)
+                paint.alpha=18;c.drawLine(x,0f,x,bottom,paint);paint.alpha=140;c.drawText(s,x,h-dp(2),paint)
             }
             if(!active||points.size<2||bottom<=0)return
             fun trace(){path.reset();for(i in points.indices){val x=w*i/(points.size-1);val y=bottom-points[i]*bottom*amplitude*.95f;if(i==0)path.moveTo(x,y)else path.lineTo(x,y)}}
