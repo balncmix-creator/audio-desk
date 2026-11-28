@@ -27,7 +27,7 @@ internal class StudioWallpaperPack(context:Context):WebViewAssetLoader.PathHandl
     }
     private val names get()=entries.keys.flatMap{listOf("$it.webp","thumbs/$it.webp")}.toSet()
     fun installed()=dir.isDirectory&&names.all{File(dir,it).isFile}
-    fun import(uri:Uri){
+    fun installPack(uri:Uri){
         if(uri.scheme!="content")throw IllegalArgumentException("Choose the original wallpaper ZIP")
         val bytes=app.contentResolver.openInputStream(uri)?.use{it.readNBytesCompat(1_000_000)}
             ?:throw IllegalArgumentException("Cannot read wallpaper ZIP")
