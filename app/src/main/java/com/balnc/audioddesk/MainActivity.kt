@@ -88,6 +88,8 @@ class MainActivity : Activity() {
     private var wallpaperFileCallback: ValueCallback<Array<Uri>>? = null
     private var audioFileRequest = false
     private val wallpaperFileRequest = 2405
+    private val studioPackRequest=2448
+    private val studioPack by lazy { StudioWallpaperPack(applicationContext) }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun configure(webView: WebView) {
@@ -121,6 +123,7 @@ class MainActivity : Activity() {
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .addPathHandler("/app-icons/", appIconProvider)
+            .addPathHandler("/approved-wallpapers/",studioPack)
             .build()
 
         val root = LinearLayout(this).apply {
@@ -776,6 +779,16 @@ class MainActivity : Activity() {
                     mediaWidgetSupport.openAccessSettings()
             }
         }
+        @JavascriptInterface fun requestStudioWallpaperPack(){
+            runOnUiThread{if(!destroyed)sendStudioPack()}
+        }
+        @JavascriptInterface fun importStudioWallpaperPack(){
+            runOnUiThread{
+                if(!destroyed&&!pixelBarSuspended&&browserPanel.visibility!=View.VISIBLE)
+                    try{startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},studioPackRequest)}
+                    catch(_:Exception){android.widget.Toast.makeText(this@MainActivity,"File picker unavailable",android.widget.Toast.LENGTH_SHORT).show()}
+            }
+        }
         @JavascriptInterface fun setSystemWallpaperBundled(
             id: String, position: Int, alsoLock: Boolean, requestId: Int
         ) {
@@ -1081,8 +1094,17 @@ class MainActivity : Activity() {
     }
 
     @Deprecated("Activity result compatibility for minSdk 23")
+    private fun sendStudioPack(){
+        appWebView.evaluateJavascript("window.receiveStudioWallpaperPack?.("+studioPack.catalog().toString()+")",null)
+    }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if(requestCode==studioPackRequest){
+            if(resultCode==RESULT_OK)data?.data?.let{uri->Thread{
+                val message=try{studioPack.installPack(uri);"12 wallpapers imported"}catch(e:Exception){e.message?:"Wallpaper import failed"}
+                runOnUiThread{if(!destroyed){sendStudioPack();android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show()}}
+            }.start()};return
+        }
         if (::radialFiles.isInitialized && radialFiles.result(requestCode, resultCode, data)) return
         if (::nativeWidgets.isInitialized && nativeWidgets.result(requestCode, resultCode)) return
         if (requestCode == spectrumProjectionRequest) {
