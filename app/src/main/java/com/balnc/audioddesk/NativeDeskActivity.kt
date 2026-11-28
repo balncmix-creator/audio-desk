@@ -567,7 +567,7 @@ class NativeDeskActivity:Activity(){
         if(!splOn){splText?.text="— dBFS";splBar?.progress=0}
     }
     private fun settings(){
-        val options=arrayOf("Warm Minimal","Studio Graphite","Choose bundled wallpaper","Choose your photo","Reset widget layout","Existing launcher","Recent app notifications")
+        val options=arrayOf("Warm Minimal","Studio Graphite","Choose bundled wallpaper","Choose your photo","Reset widget layout","Existing launcher","Recent app notifications","Import Studio Minimal + Sound in Motion ZIP")
         AlertDialog.Builder(this).setTitle("Native Home settings").setItems(options){_,i->
             when(i){
                 0,1->{prefs.edit().putString("theme",if(i==0)"warm" else "graphite").apply();refreshTheme();showHome()}
@@ -580,6 +580,7 @@ class NativeDeskActivity:Activity(){
                 4->{tiles=NativeDeskLayout.defaults;saveLayout();showHome()}
                 5->startActivity(Intent(this,MainActivity::class.java))
                 6->recentNotifications.settings{renderFavorites()}
+                7->startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},74)
             }
         }.show()
     }
@@ -595,6 +596,10 @@ class NativeDeskActivity:Activity(){
     }
     override fun onActivityResult(request:Int,result:Int,data:Intent?){
         super.onActivityResult(request,result,data)
+        if(request==74&&result==RESULT_OK){data?.data?.let{uri->Thread{
+            val message=try{StudioWallpaperPack(applicationContext).installPack(uri);"12 wallpapers imported"}catch(e:Exception){e.message?:"Import failed"}
+            runOnUiThread{if(!closed)Toast.makeText(this,message,Toast.LENGTH_LONG).show()}
+        }.start()};return}
         if(request==73&&result==RESULT_OK)data?.data?.let{uri->
             try{contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:Exception){}
             wallpaper.select(uri.toString());loadWallpaper(uri.toString())
