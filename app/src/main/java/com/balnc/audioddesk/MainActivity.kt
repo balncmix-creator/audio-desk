@@ -58,6 +58,11 @@ class MainActivity : Activity() {
     private lateinit var agendaSupport: AgendaSupport
     private lateinit var acousticSupport: AcousticMeterSupport
     private lateinit var nativeWidgets: NativeWidgetPanel
+    private lateinit var nativeSpectrumPlot: NativeSpectrumPlot
+    private lateinit var nativeMusicWidget: NativeMusicWidget
+    private lateinit var nativeWidgetEditor: NativeWidgetEditor
+    private val recentNotifications by lazy { NativeRecentNotifications(this) }
+    private var nativeEditorScale=1f
     private lateinit var radialFiles: RadialFileSupport
     private lateinit var youtubeWidget: YouTubeWidgetPanel
     private val acousticPermissionRequest = 6212
@@ -98,6 +103,11 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Device QA uses Chrome DevTools only in debuggable builds. Never
+        // expose WebView inspection in the Play/release edition.
+        WebView.setWebContentsDebuggingEnabled(
+            applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        )
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -322,6 +332,11 @@ class MainActivity : Activity() {
         ))
 
         setContentView(root)
+        nativeSpectrumPlot = NativeSpectrumPlot(this, appWebView)
+        nativeMusicWidget = NativeMusicWidget(this, appWebView,
+            { action -> sendMediaState(mediaWidgetSupport.command(action)) },
+            { position -> sendMediaState(mediaWidgetSupport.seek(position)) },
+            { mediaWidgetSupport.openAccessSettings() })
         youtubeWidget = YouTubeWidgetPanel(this, appWebView)
         // The 8-bit bar is a *native Android View* layered over the wallpaper,
         // not HTML and not an attempt to reskin SystemUI outside this app.
@@ -334,6 +349,12 @@ class MainActivity : Activity() {
                 Gravity.TOP
             )
         )
+        nativeWidgetEditor = NativeWidgetEditor(findViewById<FrameLayout>(android.R.id.content)) { action, edge, dx, dy ->
+            if (!destroyed) appWebView.evaluateJavascript(
+                "window.audioDeskNativeEditorAction&&window.audioDeskNativeEditorAction(" +
+                    JSONObject.quote(action) + "," + JSONObject.quote(edge) + "," +
+                    (dx/nativeEditorScale) + "," + (dy/nativeEditorScale) + ")", null)
+        }
         ViewCompat.requestApplyInsets(root)
         appWebView.loadUrl("https://appassets.androidplatform.net/assets/index.html")
         // Android 16 no longer dispatches onBackPressed for apps targeting API 36.
@@ -373,8 +394,11 @@ class MainActivity : Activity() {
     private fun applyWebInsets() {
         if (destroyed || !::appWebView.isInitialized) return
         appWebView.evaluateJavascript(
-            "document.documentElement.style.setProperty('--status-top','" + statusInsetDp + "px');" +
-            "document.documentElement.style.setProperty('--system-bottom','" + bottomInsetDp + "px')", null
+            // Insets can arrive before the initial WebView document exists.
+            // onPageFinished reapplies the latest values once the root is ready.
+            "(function(){var root=document.documentElement;if(!root)return;" +
+            "root.style.setProperty('--status-top','" + statusInsetDp + "px');" +
+            "root.style.setProperty('--system-bottom','" + bottomInsetDp + "px');})()", null
         )
     }
 
@@ -406,6 +430,7 @@ class MainActivity : Activity() {
 
     private fun sendMediaState(data: JSONObject) {
         runOnUiThread {
+            if (!destroyed && ::nativeMusicWidget.isInitialized) nativeMusicWidget.mediaState(data)
             if (!destroyed && ::appWebView.isInitialized)
                 appWebView.evaluateJavascript(
                     "window.receiveAudioDeskMedia&&window.receiveAudioDeskMedia(" + data.toString() + ")", null
@@ -519,6 +544,54 @@ class MainActivity : Activity() {
             }
         }
 
+        @JavascriptInterface fun renderNativeWidgetEditor(payload: String) {
+            if(payload.length>4096)return
+            runOnUiThread {
+                if(destroyed || !::nativeWidgetEditor.isInitialized)return@runOnUiThread
+                val j=try{JSONObject(payload)}catch(_:Exception){nativeWidgetEditor.hide();return@runOnUiThread}
+                if(!j.optBoolean("visible")||pixelBarSuspended||browserPanel.visibility==View.VISIBLE){nativeWidgetEditor.hide();return@runOnUiThread}
+                val viewport=j.optDouble("viewport")
+                val x=j.optDouble("x");val y=j.optDouble("y");val w=j.optDouble("w");val h=j.optDouble("h")
+                if(listOf(viewport,x,y,w,h).any{!it.isFinite()}||viewport<=0||w<=0||h<=0||appWebView.width<=0){nativeWidgetEditor.hide();return@runOnUiThread}
+                val scale=(appWebView.width/viewport).toFloat()
+                if(!scale.isFinite()||scale<=0f)return@runOnUiThread
+                nativeEditorScale=scale
+                val host=findViewById<FrameLayout>(android.R.id.content)
+                val a=IntArray(2);val b=IntArray(2);appWebView.getLocationInWindow(a);host.getLocationInWindow(b)
+                val l=a[0]-b[0]+x.toFloat()*scale;val t=a[1]-b[1]+y.toFloat()*scale
+                fun color(key:String,fallback:Int)=try{android.graphics.Color.parseColor(j.optString(key))}catch(_:Exception){fallback}
+                nativeWidgetEditor.show(android.graphics.RectF(l,t,l+w.toFloat()*scale,t+h.toFloat()*scale),
+                    color("ink",android.graphics.Color.WHITE),color("panel",0xff25282a.toInt()),color("accent",android.graphics.Color.WHITE),
+                    horizontal=j.optBoolean("horizontal",true),vertical=j.optBoolean("vertical",true),canCancel=false)
+            }
+        }
+        @JavascriptInterface fun renderNativeMusicWidget(payload: String) {
+            if(payload.length>30000)return
+            runOnUiThread {
+                if (!destroyed && ::nativeMusicWidget.isInitialized) {
+                    if (pixelBarSuspended || browserPanel.visibility == View.VISIBLE) nativeMusicWidget.hide()
+                    else nativeMusicWidget.update(payload)
+                }
+            }
+        }
+        @JavascriptInterface fun renderNativeAcousticWidgets(payload: String) {
+            if(payload.length>50000)return
+            runOnUiThread {
+                if (!destroyed && ::nativeSpectrumPlot.isInitialized) {
+                    if (pixelBarSuspended || browserPanel.visibility == View.VISIBLE) nativeSpectrumPlot.hide()
+                    else nativeSpectrumPlot.updateFull(payload)
+                }
+            }
+        }
+        @JavascriptInterface fun renderNativeMicSpectrum(payload: String) {
+            if (payload.length > 40000) return
+            runOnUiThread {
+                if (!destroyed && ::nativeSpectrumPlot.isInitialized) {
+                    if (pixelBarSuspended || browserPanel.visibility == View.VISIBLE) nativeSpectrumPlot.hide()
+                    else nativeSpectrumPlot.update(payload)
+                }
+            }
+        }
         @JavascriptInterface fun enableAcousticMic() {
             runOnUiThread {
                 if (destroyed || pixelBarSuspended) return@runOnUiThread
@@ -672,6 +745,31 @@ class MainActivity : Activity() {
             }
         }
 
+        @JavascriptInterface fun recentNotificationSettings() {
+            runOnUiThread {
+                if (!destroyed && !pixelBarSuspended && browserPanel.visibility!=View.VISIBLE)
+                    recentNotifications.settings { appWebView.evaluateJavascript("window.audioDeskRefreshRecentNotifications?.()",null) }
+            }
+        }
+        @JavascriptInterface fun requestRecentNotifications(packagesJson:String) {
+            if(packagesJson.length>8192)return
+            runOnUiThread {
+                if(destroyed||pixelBarSuspended||browserPanel.visibility==View.VISIBLE||!::launcherSupport.isInitialized)return@runOnUiThread
+                val packages=try{
+                    val arr=org.json.JSONArray(packagesJson)
+                    (0 until minOf(arr.length(),24)).mapNotNull{arr.optString(it).takeIf{pkg->pkg.length in 1..180&&pkg.matches(Regex("[A-Za-z0-9_.]+"))&&launcherSupport.hasLaunchablePackage(pkg)}}.toSet()
+                }catch(_:Exception){emptySet<String>()}
+                val data=recentNotifications.previews(packages)
+                appWebView.evaluateJavascript("window.receiveRecentNotifications?.(JSON.parse("+JSONObject.quote(data.toString())+"))",null)
+            }
+        }
+        @JavascriptInterface fun replyToRecentNotification(pkg:String,key:String){
+            if(pkg.length>180||key.length>1024)return
+            runOnUiThread{
+                if(!destroyed&&!pixelBarSuspended&&browserPanel.visibility!=View.VISIBLE&&launcherSupport.hasLaunchablePackage(pkg))
+                    recentNotifications.reply(pkg,key){appWebView.evaluateJavascript("window.audioDeskRefreshRecentNotifications?.()",null)}
+            }
+        }
         @JavascriptInterface fun requestMediaAccess() {
             runOnUiThread {
                 if (!destroyed && ::mediaWidgetSupport.isInitialized)
@@ -950,6 +1048,9 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        if (::nativeWidgetEditor.isInitialized) nativeWidgetEditor.hide()
+        if (::nativeMusicWidget.isInitialized) nativeMusicWidget.hide()
+        if (::nativeSpectrumPlot.isInitialized) nativeSpectrumPlot.hide()
         if (::acousticSupport.isInitialized) acousticSupport.stop()
         if (::nativeWidgets.isInitialized) nativeWidgets.pause()
         if (::youtubeWidget.isInitialized) youtubeWidget.hide()
@@ -1075,6 +1176,9 @@ class MainActivity : Activity() {
 
     private fun openInBrowser(url: String) {
         if (!url.startsWith("https://") && !url.startsWith("http://")) return
+        if (::nativeWidgetEditor.isInitialized) nativeWidgetEditor.hide()
+        if (::nativeMusicWidget.isInitialized) nativeMusicWidget.hide()
+        if (::nativeSpectrumPlot.isInitialized) nativeSpectrumPlot.hide()
         if (::nativeWidgets.isInitialized) nativeWidgets.pause()
         if (::acousticSupport.isInitialized) acousticSupport.stop()
         if (::spectrumSupport.isInitialized) spectrumSupport.stop()
@@ -1134,6 +1238,9 @@ class MainActivity : Activity() {
         if (::agendaSupport.isInitialized) agendaSupport.close()
         if (::acousticSupport.isInitialized) acousticSupport.stop()
         if (::radialFiles.isInitialized) radialFiles.close()
+        if (::nativeWidgetEditor.isInitialized) nativeWidgetEditor.close()
+        if (::nativeMusicWidget.isInitialized) nativeMusicWidget.close()
+        if (::nativeSpectrumPlot.isInitialized) nativeSpectrumPlot.close()
         if (::nativeWidgets.isInitialized) nativeWidgets.close()
         if (::youtubeWidget.isInitialized) youtubeWidget.close()
         stopSpectrumProjection()
