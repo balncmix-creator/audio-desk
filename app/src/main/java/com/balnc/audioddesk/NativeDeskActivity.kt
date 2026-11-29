@@ -80,6 +80,7 @@ class NativeDeskActivity:Activity(){
     private var maximum=Double.NEGATIVE_INFINITY
     private var micRange=90
     private var peakHold=false
+    private var spectrumSpeed="balanced"
     private var musicGraph:Plot?=null
     private var micGraph:Plot?=null
     private var clock:TextView?=null
@@ -137,6 +138,7 @@ class NativeDeskActivity:Activity(){
         weight=prefs.getString("weight","A")?:"A";response=prefs.getString("response","fast")?:"fast"
         calibration=prefs.getString("calibration",null)?.toDoubleOrNull()
         micRange=prefs.getInt("range",90).takeIf{it in listOf(60,90,120)}?:90
+        spectrumSpeed=prefs.getString("spectrumSpeed","balanced")?:"balanced"
         restoreLayout()
         root=FrameLayout(this)
         background=ImageView(this).apply{scaleType=ImageView.ScaleType.CENTER_CROP;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO}
@@ -421,7 +423,8 @@ class NativeDeskActivity:Activity(){
                 if(microphone)v else {
                     val target=v.coerceIn(0f,1f)*gain
                     val prior=old.getOrElse(i){0f}
-                    prior+(target-prior)*if(target>prior).45f else .14f
+                    val smoothing=when(spectrumSpeed){"slow"->if(target>prior).25f else .07f;"fast"->if(target>prior).75f else .32f;else->if(target>prior).45f else .14f}
+                    prior+(target-prior)*smoothing
                 }
             }
             if(hold)peak=FloatArray(points.size){i->maxOf(points[i],peak.getOrElse(i){-140f})}else peak=FloatArray(0)
@@ -569,7 +572,7 @@ class NativeDeskActivity:Activity(){
         if(!splOn){splText?.text="— dBFS";splBar?.progress=0}
     }
     private fun settings(){
-        val options=arrayOf("Warm Minimal","Studio Graphite","Choose bundled wallpaper","Choose your photo","Reset widget layout","Existing launcher","Recent app notifications","Import Studio Minimal + Sound in Motion ZIP")
+        val options=arrayOf("Warm Minimal","Studio Graphite","Choose bundled wallpaper","Choose your photo","Reset widget layout","Existing launcher","Recent app notifications","Import Studio Minimal + Sound in Motion ZIP","Playback spectrum response")
         AlertDialog.Builder(this).setTitle("Native Home settings").setItems(options){_,i->
             when(i){
                 0,1->{prefs.edit().putString("theme",if(i==0)"warm" else "graphite").apply();refreshTheme();showHome()}
@@ -583,6 +586,7 @@ class NativeDeskActivity:Activity(){
                 5->startActivity(Intent(this,MainActivity::class.java))
                 6->recentNotifications.settings{renderFavorites()}
                 7->startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},74)
+                8->{val speeds=listOf("slow","balanced","fast");AlertDialog.Builder(this).setTitle("Playback spectrum response").setSingleChoiceItems(arrayOf("Slow / smooth","Balanced","Fast"),speeds.indexOf(spectrumSpeed)){dialog,choice->spectrumSpeed=speeds[choice];prefs.edit().putString("spectrumSpeed",spectrumSpeed).apply();dialog.dismiss()}.setNegativeButton("Cancel",null).show()}
             }
         }.show()
     }
