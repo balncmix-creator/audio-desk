@@ -64,6 +64,7 @@ class NativeDeskActivity:Activity(){
     private var all=emptyList<NativeCatalogApp>()
     private var recent=emptyList<NativeCatalogApp>()
     private var currentPage="home"
+    private var refreshAppList: (() -> Unit)? = null
     private var foreground=false
     private var closed=false
     private var generation=0
@@ -480,7 +481,7 @@ class NativeDeskActivity:Activity(){
     private fun refreshApps(){
         val token=++generation
         apps.load(true){a,r->val decoded=NativeCatalog.decode(a);val rec=NativeCatalog.decode(r)
-            runOnUiThread{if(!closed&&token==generation){all=decoded;recent=rec;if(currentPage=="home")renderFavorites()}}}
+            runOnUiThread{if(!closed&&token==generation){all=decoded;recent=rec;if(currentPage=="home")renderFavorites() else if(currentPage=="apps")refreshAppList?.invoke()}}}
     }
     private fun appActions(app:NativeCatalogApp){
         apps.shortcuts(app.pkg,app.activity){data->runOnUiThread{
@@ -492,7 +493,7 @@ class NativeDeskActivity:Activity(){
             }.show()
         }}
     }
-    private fun leaveHome(){if(editingId!=null){saveLayout();editingId=null;editor.hide()};handler.removeCallbacks(ticker);acoustics.stop();spectrum.stop()}
+    private fun leaveHome(){refreshAppList=null;if(editingId!=null){saveLayout();editingId=null;editor.hide()};handler.removeCallbacks(ticker);acoustics.stop();spectrum.stop()}
     private fun showApps(keyboard:Boolean){
         leaveHome();currentPage="apps";page.removeAllViews();page.setBackgroundColor(theme.background)
         page.add(control("‹ Home"){hideKeyboard();showHome()},40)
@@ -509,11 +510,12 @@ class NativeDeskActivity:Activity(){
             }
         }
         list.adapter=adapter;list.dividerHeight=0
+        refreshAppList={filtered=NativeCatalog.search(all,search.text.toString());adapter.notifyDataSetChanged()}
         list.setOnItemClickListener{_,_,p,_->hideKeyboard();apps.launch(filtered[p].pkg,filtered[p].activity)}
         list.setOnItemLongClickListener{_,_,p,_->appActions(filtered[p]);true}
         search.addTextChangedListener(object:TextWatcher{
             override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
-            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){filtered=NativeCatalog.search(all,s.toString());adapter.notifyDataSetChanged()}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){refreshAppList?.invoke()}
             override fun afterTextChanged(e:Editable?){}
         })
         val rail=column()
