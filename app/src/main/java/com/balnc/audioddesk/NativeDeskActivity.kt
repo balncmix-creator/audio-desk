@@ -613,7 +613,7 @@ class NativeDeskActivity:Activity(){
         if(request==72){if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED){splOn=false;micOn=false;fftOn=false};if(currentPage=="home")showHome()}
     }
     override fun onResume(){super.onResume();foreground=true;refreshApps();agenda.refresh();if(currentPage=="home"){handler.removeCallbacks(ticker);handler.post(ticker);syncAudio()}}
-    override fun onPause(){foreground=false;notificationStamp="";if(currentPage=="home")renderFavorites();leaveHome();super.onPause()}
+    override fun onPause(){foreground=false;notificationStamp="";if(currentPage=="home"){renderFavorites();leaveHome()}else{handler.removeCallbacks(ticker);acoustics.stop();spectrum.stop()};super.onPause()}
     override fun onBackPressed(){if(editingId!=null){finishEdit(false);return};if(currentPage!="home"){hideKeyboard();showHome()}else super.onBackPressed()}
     override fun onDestroy(){if(::editor.isInitialized)editor.close();closed=true;generation++;handler.removeCallbacksAndMessages(null);acoustics.stop();spectrum.close();agenda.close();apps.close();wallpaper.close();systemWallpaper.close();background.setImageDrawable(null);wallpaperBitmap?.recycle();super.onDestroy()}
 }
