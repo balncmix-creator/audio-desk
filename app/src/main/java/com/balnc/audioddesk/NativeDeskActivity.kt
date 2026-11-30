@@ -266,7 +266,15 @@ class NativeDeskActivity:Activity(){
                 val cell=(grid.width.toFloat()/NativeDeskLayout.columns).coerceAtLeast(1f)
                 val target=NativeDeskLayout.edit(start,edge,Math.round(dx/cell),Math.round(dy/dp(58)))
                 val proposed=NativeDeskLayout.place(dragBase,target)
-                if(proposed!=tiles){tiles=proposed;grid.requestLayout()}
+                if(proposed!=tiles){
+                    val before=tiles.firstOrNull{it.id=="music"}
+                    tiles=proposed
+                    val after=tiles.firstOrNull{it.id=="music"}
+                    if(before!=null&&after!=null&&(before.w!=after.w||before.h!=after.h)){
+                        // Rebind compact/full content at the same grid step as the card bounds.
+                        refreshEditedTiles()
+                    }else grid.requestLayout()
+                }
             }
             "end"->{dragTile=null;dragBase=emptyList();refreshEditedTiles()}
             "reset"->{val original=NativeDeskLayout.defaults.firstOrNull{it.id==id}?:return;tiles=NativeDeskLayout.place(tiles,original);refreshEditedTiles()}
