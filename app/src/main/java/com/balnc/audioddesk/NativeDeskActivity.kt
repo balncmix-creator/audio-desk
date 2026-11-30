@@ -195,6 +195,7 @@ class NativeDeskActivity:Activity(){
         })
     }
     private fun showHome(){
+        refreshAppList=null
         if(editingId!=null){editingId=null;editor.hide()}
         currentPage="home";page.removeAllViews();page.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         root.setBackgroundColor(theme.background);header()
@@ -524,7 +525,8 @@ class NativeDeskActivity:Activity(){
         val rail=column()
         for(ch in ('A'..'Z').toList()+'#')rail.addView(text(ch.toString(),10f).apply{gravity=Gravity.CENTER;setOnClickListener{val i=NativeCatalog.index(filtered,ch);if(i>=0)list.setSelection(i)}},LinearLayout.LayoutParams(dp(25),0,1f))
         page.addView(LinearLayout(this).apply{addView(list,LinearLayout.LayoutParams(0,-1,1f));addView(rail,LinearLayout.LayoutParams(dp(25),-1))},LinearLayout.LayoutParams(-1,0,1f))
-        if(keyboard){search.requestFocus();search.post{(getSystemService(INPUT_METHOD_SERVICE)as InputMethodManager).showSoftInput(search,InputMethodManager.SHOW_IMPLICIT)}}else page.requestFocus()
+        refreshAppList?.invoke()
+        if(keyboard){search.requestFocus();search.post{if(currentPage=="apps"&&search.isAttachedToWindow)(getSystemService(INPUT_METHOD_SERVICE)as InputMethodManager).showSoftInput(search,InputMethodManager.SHOW_IMPLICIT)}}else page.requestFocus()
     }
     private fun showNews(){
         leaveHome();currentPage="news";page.removeAllViews();page.setBackgroundColor(theme.background)
