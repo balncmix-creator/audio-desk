@@ -200,8 +200,8 @@ class NativeDeskActivity:Activity(){
         currentPage=target
         ViewCompat.requestApplyInsets(page)
     }
-    private fun animatePage(){
-        val old=outgoingPage?:return
+    private fun animatePage(onReady:()->Unit = {}){
+        val old=outgoingPage?:run{onReady();return}
         val incoming=page
         val fromX=old.translationX
         val fromY=old.translationY
@@ -227,6 +227,7 @@ class NativeDeskActivity:Activity(){
                         outgoingPage=null;motionAnimator=null
                         incoming.translationX=0f;incoming.translationY=0f
                         root.removeView(old)
+                        onReady()
                         if(deferredWallpaperRefresh&&currentPage=="home"){deferredWallpaperRefresh=false;showHome()}
                     }
                 }
@@ -297,18 +298,21 @@ class NativeDeskActivity:Activity(){
     }
     private inner class WidgetGrid:ViewGroup(this@NativeDeskActivity){
         private val cells=LinkedHashMap<String,View>()
+        private val frozenSizes=HashMap<String,Pair<Int,Int>>()
+        fun freeze(){frozenSizes.clear();for((id,v) in cells)if(v.width>0&&v.height>0)frozenSizes[id]=v.width to v.height}
+        fun thaw(){frozenSizes.clear();for(v in cells.values){v.scaleX=1f;v.scaleY=1f};requestLayout()}
         fun bind(t:DeskTile,v:View){cells[t.id]=v;addView(v)}
         fun clear(){cells.clear();removeAllViews()}
         fun replace(t:DeskTile,v:View){val old=cells[t.id];val index=if(old==null)-1 else indexOfChild(old);if(old!=null)removeView(old);cells[t.id]=v;if(index>=0)addView(v,index)else addView(v)}
         fun tileView(id:String)=cells[id]
         override fun onMeasure(ws:Int,hs:Int){
             val width=MeasureSpec.getSize(ws);val cell=width/NativeDeskLayout.columns;val unit=dp(58);val gap=dp(7)
-            for(t in tiles)cells[t.id]?.measure(MeasureSpec.makeMeasureSpec((cell*t.w-gap).coerceAtLeast(1),MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(unit*t.h-gap,MeasureSpec.EXACTLY))
+            for(t in tiles){val size=frozenSizes[t.id];cells[t.id]?.measure(MeasureSpec.makeMeasureSpec(size?.first?:(cell*t.w-gap).coerceAtLeast(1),MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(size?.second?:(unit*t.h-gap).coerceAtLeast(1),MeasureSpec.EXACTLY))}
             setMeasuredDimension(width,unit*(tiles.maxOfOrNull{it.y+it.h}?:0))
         }
         override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int){
             val cell=(r-l)/NativeDeskLayout.columns;val unit=dp(58)
-            for(tile in tiles)cells[tile.id]?.let{v->val x=tile.x*cell;val y=tile.y*unit;v.layout(x,y,x+v.measuredWidth,y+v.measuredHeight)}
+            for(tile in tiles)cells[tile.id]?.let{v->val x=tile.x*cell;val y=tile.y*unit;v.layout(x,y,x+v.measuredWidth,y+v.measuredHeight);v.pivotX=0f;v.pivotY=0f;v.scaleX=if(frozenSizes.containsKey(tile.id))(cell*tile.w-dp(7)).coerceAtLeast(1).toFloat()/v.measuredWidth.coerceAtLeast(1) else 1f;v.scaleY=if(frozenSizes.containsKey(tile.id))(unit*tile.h-dp(7)).coerceAtLeast(1).toFloat()/v.measuredHeight.coerceAtLeast(1) else 1f}
             if(editingId!=null)post{positionEditor()}
         }
     }
@@ -344,12 +348,12 @@ class NativeDeskActivity:Activity(){
         val loc=IntArray(2);val host=IntArray(2);v.getLocationInWindow(loc);root.getLocationInWindow(host)
         val x=(loc[0]-host[0]).toFloat();val y=(loc[1]-host[1]).toFloat()
         if(v.width<=0||v.height<=0)return
-        editor.show(android.graphics.RectF(x,y,x+v.width,y+v.height),theme.ink,theme.panel,theme.accent,canRemove=false)
+        editor.show(android.graphics.RectF(x,y,x+v.width*v.scaleX,y+v.height*v.scaleY),theme.ink,theme.panel,theme.accent,canRemove=false)
     }
     private fun nativeEditAction(action:String,edge:String,dx:Float,dy:Float){
         val id=editingId?:return
         when(action){
-            "begin"->{dragBase=tiles.toList();dragTile=tiles.firstOrNull{it.id==id}}
+            "begin"->{dragBase=tiles.toList();dragTile=tiles.firstOrNull{it.id==id};grid.freeze()}
             "drag"->{
                 val start=dragTile?:return
                 val cell=(grid.width.toFloat()/NativeDeskLayout.columns).coerceAtLeast(1f)
@@ -360,7 +364,7 @@ class NativeDeskActivity:Activity(){
                     refreshEditedTiles()
                 }
             }
-            "end"->{dragTile=null;dragBase=emptyList();refreshEditedTiles()}
+            "end"->{dragTile=null;dragBase=emptyList();grid.thaw();refreshEditedTiles()}
             "reset"->{val original=NativeDeskLayout.defaults.firstOrNull{it.id==id}?:return;tiles=NativeDeskLayout.place(tiles,original);refreshEditedTiles()}
             "done"->finishEdit(true)
             "cancel"->finishEdit(false)
@@ -370,7 +374,7 @@ class NativeDeskActivity:Activity(){
         // Existing tile trees stay attached during grid motion. Only a real
         // compact/full or narrow/wide threshold changes the music layout.
         val music=tiles.firstOrNull{it.id=="music"}
-        if(music!=null&&musicVariant!=((music.h>=4) to (music.w==2))){
+        if(dragTile==null&&music!=null&&musicVariant!=((music.h>=4) to (music.w==2))){
             grid.replace(music,musicCard(music.h>=4,music.w==2))
             updateMedia(mediaState);syncAudio()
         }
@@ -379,7 +383,7 @@ class NativeDeskActivity:Activity(){
     private fun finishEdit(commit:Boolean){
         if(editingId==null)return
         if(commit)saveLayout()else tiles=editorOriginal
-        editingId=null;dragTile=null;dragBase=emptyList();editor.hide()
+        editingId=null;dragTile=null;dragBase=emptyList();grid.thaw();editor.hide()
         refreshEditedTiles()
     }
     private fun mediaIcon(kind:String,action:()->Unit)=NativeMusicControl(this,kind).apply{
@@ -600,7 +604,7 @@ class NativeDeskActivity:Activity(){
             }.show()
         }}
     }
-    private fun leaveHome(){refreshAppList=null;if(editingId!=null){saveLayout();editingId=null;editor.hide()};handler.removeCallbacks(ticker);acoustics.stop();spectrum.stop()}
+    private fun leaveHome(){refreshAppList=null;if(editingId!=null){saveLayout();editingId=null;dragTile=null;dragBase=emptyList();grid.thaw();editor.hide()};handler.removeCallbacks(ticker);acoustics.stop();spectrum.stop()}
     private fun showApps(keyboard:Boolean){
         beginPage("apps");leaveHome();page.setBackgroundColor(theme.background)
         page.add(control("‹ Home"){hideKeyboard();showHome()},40)
@@ -630,9 +634,13 @@ class NativeDeskActivity:Activity(){
         page.addView(LinearLayout(this).apply{addView(list,LinearLayout.LayoutParams(0,-1,1f));addView(rail,LinearLayout.LayoutParams(dp(25),-1))},LinearLayout.LayoutParams(-1,0,1f))
         refreshAppList?.invoke()
         val searchPage=page
-        val delay=if(outgoingPage!=null)pageDuration+32L else 0L
-        animatePage()
-        if(keyboard){search.requestFocus();search.postDelayed({if(currentPage=="apps"&&page===searchPage&&search.isAttachedToWindow)(getSystemService(INPUT_METHOD_SERVICE)as InputMethodManager).showSoftInput(search,InputMethodManager.SHOW_IMPLICIT)},delay)}else page.requestFocus()
+        page.requestFocus()
+        animatePage {
+            if(keyboard&&currentPage=="apps"&&page===searchPage&&search.isAttachedToWindow){
+                search.requestFocus()
+                search.post{if(page===searchPage&&search.hasFocus())(getSystemService(INPUT_METHOD_SERVICE)as InputMethodManager).showSoftInput(search,InputMethodManager.SHOW_IMPLICIT)}
+            }
+        }
     }
     private fun showNews(){
         beginPage("news");leaveHome();page.setBackgroundColor(theme.background)
