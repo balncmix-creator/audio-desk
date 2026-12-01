@@ -299,6 +299,7 @@ class NativeDeskActivity:Activity(){
     }
     private fun musicCard(full:Boolean,narrow:Boolean)=column().apply{
         fullMusic=full
+        seekDragging=false
         background=theme.surface(density,bordered=true);clipToOutline=true
         setPadding(dp(12),dp(if(full)10 else 6),dp(12),dp(if(full)10 else 6))
         setOnLongClickListener{editTile("music");true}
@@ -367,7 +368,10 @@ class NativeDeskActivity:Activity(){
         val dur=j.optLong("durationMs");val pos=j.optLong("positionMs",-1)
         musicSeekRow?.visibility=if(fullMusic&&dur>0&&pos>=0)View.VISIBLE else View.GONE
         seek?.isEnabled=j.optBoolean("canSeek")
-        if(!seekDragging&&dur>0&&pos>=0){seek?.progress=(pos.toDouble()/dur*1000).toInt().coerceIn(0,1000);updateMusicTime(pos,dur)}
+        if(!seekDragging){
+            if(dur>0&&pos>=0){seek?.progress=(pos.toDouble()/dur*1000).toInt().coerceIn(0,1000);updateMusicTime(pos,dur)}
+            else{seek?.progress=0;musicTime?.text=""}
+        }
     }
     private fun agendaCard()=card("AGENDA","agenda").apply{
         agendaText=text("Calendar access optional",15f);agendaDate=text("",11f)
