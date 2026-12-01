@@ -30,7 +30,7 @@ class SystemWallpaperInstaller(private val context: Context) {
             return
         }
         submit(position, lock, requestId, result) {
-            context.assets.open("wallpapers/$id.webp").use { it.readBytes() }
+            StudioWallpaperPack(context).image(id)?.readBytes() ?: context.assets.open("wallpapers/$id.webp").use { it.readBytes() }
         }
     }
 
