@@ -56,6 +56,11 @@ class NativeDeskActivity:Activity(){
     private lateinit var page:LinearLayout
     private var outgoingPage:LinearLayout?=null
     private var pageMotion=0f
+    private var pageMotionY=0f
+    private var swipePreview=DeskGesture.NONE
+    private var swipeOffset=0f
+    private var blockedTouch=false
+    private var musicVariant:Pair<Boolean,Boolean>?=null
     private val pageDuration=220L
     private lateinit var grid:WidgetGrid
     private lateinit var editor:NativeWidgetEditor
@@ -164,16 +169,26 @@ class NativeDeskActivity:Activity(){
         val old=outgoingPage
         outgoingPage=null
         if(old!=null){old.animate().cancel();root.removeView(old)}
-        page.animate().cancel();page.translationX=0f
+        page.animate().cancel();page.translationX=0f;page.translationY=0f
     }
     private fun beginPage(target:String){
         val previous=currentPage
+        val preview=swipePreview
+        val offset=swipeOffset
+        swipePreview=DeskGesture.NONE;swipeOffset=0f
         settlePage()
         if(previous==target||root.width==0){currentPage=target;page.removeAllViews();return}
         val old=page
-        pageMotion=if(target=="news"||previous=="apps")-root.width.toFloat() else root.width.toFloat()
+        val vertical=preview==DeskGesture.SEARCH
+        pageMotionY=if(vertical)root.height.toFloat() else 0f
+        pageMotion=if(vertical)0f else if(preview!=DeskGesture.NONE&&offset!=0f){
+            if(offset<0f)root.width.toFloat() else -root.width.toFloat()
+        }else if(target=="news"||previous=="apps")-root.width.toFloat() else root.width.toFloat()
+        old.translationX=if(vertical)0f else offset
+        old.translationY=if(vertical)offset else 0f
         page=createPage()
-        page.translationX=pageMotion
+        page.translationX=pageMotion+old.translationX
+        page.translationY=pageMotionY+old.translationY
         outgoingPage=old
         old.clearFocus()
         old.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -185,8 +200,8 @@ class NativeDeskActivity:Activity(){
         val old=outgoingPage?:return
         val incoming=page
         val easing=android.view.animation.DecelerateInterpolator()
-        old.animate().translationX(-pageMotion).setDuration(pageDuration).setInterpolator(easing).start()
-        incoming.animate().translationX(0f).setDuration(pageDuration).setInterpolator(easing).withEndAction{
+        old.animate().translationX(-pageMotion).translationY(-pageMotionY).setDuration(pageDuration).setInterpolator(easing).start()
+        incoming.animate().translationX(0f).translationY(0f).setDuration(pageDuration).setInterpolator(easing).withEndAction{
             if(page===incoming&&outgoingPage===old){outgoingPage=null;root.removeView(old)}
         }.start()
     }
@@ -247,6 +262,7 @@ class NativeDeskActivity:Activity(){
         private val cells=LinkedHashMap<String,View>()
         fun bind(t:DeskTile,v:View){cells[t.id]=v;addView(v)}
         fun clear(){cells.clear();removeAllViews()}
+        fun replace(t:DeskTile,v:View){val old=cells[t.id];val index=if(old==null)-1 else indexOfChild(old);if(old!=null)removeView(old);cells[t.id]=v;if(index>=0)addView(v,index)else addView(v)}
         fun tileView(id:String)=cells[id]
         override fun onMeasure(ws:Int,hs:Int){
             val width=MeasureSpec.getSize(ws);val cell=width/NativeDeskLayout.columns;val unit=dp(58);val gap=dp(7)
@@ -303,13 +319,8 @@ class NativeDeskActivity:Activity(){
                 val target=NativeDeskLayout.edit(start,edge,Math.round(dx/cell),Math.round(dy/dp(58)))
                 val proposed=NativeDeskLayout.place(dragBase,target)
                 if(proposed!=tiles){
-                    val before=tiles.firstOrNull{it.id=="music"}
                     tiles=proposed
-                    val after=tiles.firstOrNull{it.id=="music"}
-                    if(before!=null&&after!=null&&(before.w!=after.w||before.h!=after.h)){
-                        // Rebind compact/full content at the same grid step as the card bounds.
-                        refreshEditedTiles()
-                    }else grid.requestLayout()
+                    refreshEditedTiles()
                 }
             }
             "end"->{dragTile=null;dragBase=emptyList();refreshEditedTiles()}
@@ -319,7 +330,13 @@ class NativeDeskActivity:Activity(){
         }
     }
     private fun refreshEditedTiles(){
-        buildTiles();updateClock();updateMedia(mediaState);updateAgenda();renderFavorites();syncAudio()
+        // Existing tile trees stay attached during grid motion. Only a real
+        // compact/full or narrow/wide threshold changes the music layout.
+        val music=tiles.firstOrNull{it.id=="music"}
+        if(music!=null&&musicVariant!=((music.h>=4) to (music.w==2))){
+            grid.replace(music,musicCard(music.h>=4,music.w==2))
+            updateMedia(mediaState);syncAudio()
+        }
         grid.requestLayout();grid.post{positionEditor()}
     }
     private fun finishEdit(commit:Boolean){
@@ -335,6 +352,7 @@ class NativeDeskActivity:Activity(){
     }
     private fun musicCard(full:Boolean,narrow:Boolean)=column().apply{
         fullMusic=full
+        musicVariant=full to narrow
         seekDragging=false
         background=theme.surface(density,bordered=true);clipToOutline=true
         setPadding(dp(12),dp(if(full)10 else 6),dp(12),dp(if(full)10 else 6))
@@ -547,7 +565,7 @@ class NativeDeskActivity:Activity(){
     }
     private fun leaveHome(){refreshAppList=null;if(editingId!=null){saveLayout();editingId=null;editor.hide()};handler.removeCallbacks(ticker);acoustics.stop();spectrum.stop()}
     private fun showApps(keyboard:Boolean){
-        leaveHome();beginPage("apps");page.setBackgroundColor(theme.background)
+        beginPage("apps");leaveHome();page.setBackgroundColor(theme.background)
         page.add(control("‹ Home"){hideKeyboard();showHome()},40)
         val search=EditText(this).apply{hint="Search installed apps";setTextColor(theme.ink);setHintTextColor(theme.muted);setSingleLine(true)}
         page.add(search,48)
@@ -580,7 +598,7 @@ class NativeDeskActivity:Activity(){
         if(keyboard){search.requestFocus();search.postDelayed({if(currentPage=="apps"&&page===searchPage&&search.isAttachedToWindow)(getSystemService(INPUT_METHOD_SERVICE)as InputMethodManager).showSoftInput(search,InputMethodManager.SHOW_IMPLICIT)},delay)}else page.requestFocus()
     }
     private fun showNews(){
-        leaveHome();beginPage("news");page.setBackgroundColor(theme.background)
+        beginPage("news");leaveHome();page.setBackgroundColor(theme.background)
         page.add(control("‹ Home"){showHome()},44);page.add(text("Audio industry news",22f),48)
         page.add(text("Native feed migration is pending. The existing launcher remains available.",14f),70)
         page.add(control("Open existing launcher"){startActivity(Intent(this,MainActivity::class.java))},48)
@@ -588,29 +606,62 @@ class NativeDeskActivity:Activity(){
     }
     private fun hideKeyboard(){(getSystemService(INPUT_METHOD_SERVICE)as InputMethodManager).hideSoftInputFromWindow(page.windowToken,0)}
     override fun dispatchTouchEvent(e:MotionEvent):Boolean{
+        if(e.actionMasked==MotionEvent.ACTION_DOWN)blockedTouch=outgoingPage!=null
+        if(blockedTouch)return true
         if(editingId!=null)return super.dispatchTouchEvent(e)
         when(e.actionMasked){
             MotionEvent.ACTION_DOWN->{
+                page.animate().cancel();page.translationX=0f;page.translationY=0f
+                swipePreview=DeskGesture.NONE;swipeOffset=0f
                 touchX=e.x;touchY=e.y
                 val bounds=android.graphics.Rect()
                 val slider=seek
                 gestureAllowed=!(currentPage=="home"&&slider!=null&&slider.isShown&&slider.getGlobalVisibleRect(bounds)&&bounds.contains(e.rawX.toInt(),e.rawY.toInt())) &&
                     !(currentPage=="apps"&&currentFocus is EditText)
             }
-            MotionEvent.ACTION_POINTER_DOWN->gestureAllowed=false
+            MotionEvent.ACTION_POINTER_DOWN,MotionEvent.ACTION_CANCEL->{
+                gestureAllowed=false
+                if(swipePreview!=DeskGesture.NONE){cancelSwipePreview();return true}
+            }
+            MotionEvent.ACTION_MOVE->if(gestureAllowed){
+                val dx=e.x-touchX;val dy=e.y-touchY
+                val verticalAllowed=touchY<page.paddingTop+dp(55)||touchY>root.height-page.paddingBottom-dp(55)
+                if(swipePreview==DeskGesture.NONE){
+                    val candidate=NativeDeskGestures.classify(dx,dy,dp(24).toFloat(),currentPage=="home")
+                    if(candidate!=DeskGesture.NONE&&(candidate!=DeskGesture.SEARCH||verticalAllowed)){
+                        swipePreview=candidate
+                        val cancel=MotionEvent.obtain(e);cancel.action=MotionEvent.ACTION_CANCEL
+                        super.dispatchTouchEvent(cancel);cancel.recycle()
+                    }
+                }
+                if(swipePreview!=DeskGesture.NONE){
+                    val vertical=swipePreview==DeskGesture.SEARCH
+                    val size=(if(vertical)root.height else root.width).toFloat().coerceAtLeast(1f)
+                    val raw=if(vertical)dy.coerceAtMost(0f) else dx
+                    swipeOffset=(raw*.42f).coerceIn(-size*.45f,size*.45f)
+                    page.translationX=if(vertical)0f else swipeOffset
+                    page.translationY=if(vertical)swipeOffset else 0f
+                    return true
+                }
+            }
             MotionEvent.ACTION_UP->if(gestureAllowed){
                 val dx=e.x-touchX;val dy=e.y-touchY
                 val g=NativeDeskGestures.classify(dx,dy,dp(70).toFloat(),currentPage=="home")
                 // Vertical widget scrolling takes priority; upward search starts at the top/bottom navigation region.
                 val verticalAllowed=touchY<page.paddingTop+dp(55)||touchY>root.height-page.paddingBottom-dp(55)
-                if(g!=DeskGesture.NONE&&(g!=DeskGesture.SEARCH||verticalAllowed)){
+                if(g!=DeskGesture.NONE&&(g!=DeskGesture.SEARCH||verticalAllowed)&&(swipePreview==DeskGesture.NONE||swipePreview==g)){
                     val cancel=MotionEvent.obtain(e);cancel.action=MotionEvent.ACTION_CANCEL;super.dispatchTouchEvent(cancel);cancel.recycle()
                     when(g){DeskGesture.SEARCH->showApps(true);DeskGesture.APPS->showApps(false);DeskGesture.NEWS->showNews();DeskGesture.HOME->{hideKeyboard();showHome()};else->{}}
                     return true
                 }
+                if(swipePreview!=DeskGesture.NONE){cancelSwipePreview();return true}
             }
         }
         return super.dispatchTouchEvent(e)
+    }
+    private fun cancelSwipePreview(){
+        swipePreview=DeskGesture.NONE;swipeOffset=0f
+        page.animate().translationX(0f).translationY(0f).setDuration(150L).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
     }
     private fun requestAudioIfNeeded(){
         if((splOn||micOn||fftOn)&&checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),72)
@@ -627,7 +678,7 @@ class NativeDeskActivity:Activity(){
     }
     private fun settings(){
         val options=arrayOf("Warm Minimal","Studio Graphite","Choose bundled wallpaper","Choose your photo","Reset widget layout","Existing launcher","Recent app notifications","Import Studio Minimal + Sound in Motion ZIP","Playback spectrum response")
-        AlertDialog.Builder(this).setTitle("Native Home settings").setItems(options){_,i->
+        val dialog=AlertDialog.Builder(this).setTitle("Native Home settings").setItems(options){_,i->
             when(i){
                 0,1->{prefs.edit().putString("theme",if(i==0)"warm" else "graphite").apply();refreshTheme();showHome()}
                 2->{val files=wallpaper.bundled;val choices=listOf("No wallpaper")+files
@@ -642,7 +693,9 @@ class NativeDeskActivity:Activity(){
                 7->startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},74)
                 8->{val speeds=listOf("slow","balanced","fast");AlertDialog.Builder(this).setTitle("Playback spectrum response").setSingleChoiceItems(arrayOf("Slow / smooth","Balanced","Fast"),speeds.indexOf(spectrumSpeed)){dialog,choice->spectrumSpeed=speeds[choice];prefs.edit().putString("spectrumSpeed",spectrumSpeed).apply();dialog.dismiss()}.setNegativeButton("Cancel",null).show()}
             }
-        }.show()
+        }.create()
+        dialog.window?.setWindowAnimations(android.R.style.Animation_Dialog)
+        dialog.show()
     }
     private fun refreshTheme(){
         val base=NativeDeskTheme.named(prefs.getString("theme","warm")?:"warm")
@@ -671,7 +724,7 @@ class NativeDeskActivity:Activity(){
         if(request==72){if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED){splOn=false;micOn=false;fftOn=false};if(currentPage=="home")showHome()}
     }
     override fun onResume(){super.onResume();foreground=true;refreshApps();agenda.refresh();if(currentPage=="home"){handler.removeCallbacks(ticker);handler.post(ticker);syncAudio()}}
-    override fun onPause(){settlePage();foreground=false;notificationStamp="";if(currentPage=="home"){renderFavorites();leaveHome()}else{handler.removeCallbacks(ticker);acoustics.stop();spectrum.stop()};super.onPause()}
+    override fun onPause(){swipePreview=DeskGesture.NONE;swipeOffset=0f;settlePage();foreground=false;notificationStamp="";if(currentPage=="home"){renderFavorites();leaveHome()}else{handler.removeCallbacks(ticker);acoustics.stop();spectrum.stop()};super.onPause()}
     override fun onBackPressed(){if(editingId!=null){finishEdit(false);return};if(currentPage!="home"){hideKeyboard();showHome()}else super.onBackPressed()}
     override fun onDestroy(){settlePage();if(::editor.isInitialized)editor.close();closed=true;generation++;handler.removeCallbacksAndMessages(null);acoustics.stop();spectrum.close();agenda.close();apps.close();wallpaper.close();systemWallpaper.close();background.setImageDrawable(null);wallpaperBitmap?.recycle();super.onDestroy()}
 }
