@@ -60,6 +60,9 @@ class NativeDeskActivity:Activity(){
     private var swipePreview=DeskGesture.NONE
     private var swipeOffset=0f
     private var blockedTouch=false
+    private var consumedSwipe=false
+    private var deferredWallpaperRefresh=false
+    private var motionAnimator:android.animation.ValueAnimator?=null
     private var musicVariant:Pair<Boolean,Boolean>?=null
     private val pageDuration=220L
     private lateinit var grid:WidgetGrid
@@ -168,6 +171,7 @@ class NativeDeskActivity:Activity(){
     private fun settlePage(){
         val old=outgoingPage
         outgoingPage=null
+        motionAnimator?.cancel();motionAnimator=null
         if(old!=null){old.animate().cancel();root.removeView(old)}
         page.animate().cancel();page.translationX=0f;page.translationY=0f
     }
@@ -199,11 +203,44 @@ class NativeDeskActivity:Activity(){
     private fun animatePage(){
         val old=outgoingPage?:return
         val incoming=page
-        val easing=android.view.animation.DecelerateInterpolator()
-        old.animate().translationX(-pageMotion).translationY(-pageMotionY).setDuration(pageDuration).setInterpolator(easing).start()
-        incoming.animate().translationX(0f).translationY(0f).setDuration(pageDuration).setInterpolator(easing).withEndAction{
-            if(page===incoming&&outgoingPage===old){outgoingPage=null;root.removeView(old)}
-        }.start()
+        val fromX=old.translationX
+        val fromY=old.translationY
+        val distanceX=pageMotion
+        val distanceY=pageMotionY
+        // One clock for both layers; wait until the incoming tree has been laid out.
+        incoming.doOnNextLayoutForMotion {
+            if(page!==incoming||outgoingPage!==old)return@doOnNextLayoutForMotion
+            val animator=android.animation.ValueAnimator.ofFloat(0f,1f)
+            motionAnimator=animator
+            animator.duration=pageDuration
+            animator.interpolator=android.view.animation.DecelerateInterpolator()
+            animator.addUpdateListener{a->
+                val f=a.animatedValue as Float
+                old.translationX=fromX+(-distanceX-fromX)*f
+                old.translationY=fromY+(-distanceY-fromY)*f
+                incoming.translationX=old.translationX+distanceX
+                incoming.translationY=old.translationY+distanceY
+            }
+            animator.addListener(object:android.animation.AnimatorListenerAdapter(){
+                override fun onAnimationEnd(animation:android.animation.Animator){
+                    if(page===incoming&&outgoingPage===old){
+                        outgoingPage=null;motionAnimator=null
+                        incoming.translationX=0f;incoming.translationY=0f
+                        root.removeView(old)
+                        if(deferredWallpaperRefresh&&currentPage=="home"){deferredWallpaperRefresh=false;showHome()}
+                    }
+                }
+            })
+            animator.start()
+        }
+    }
+    private fun View.doOnNextLayoutForMotion(action:()->Unit){
+        if(isLaidOut&&!isLayoutRequested){action();return}
+        addOnLayoutChangeListener(object:View.OnLayoutChangeListener{
+            override fun onLayoutChange(v:View,l:Int,t:Int,r:Int,b:Int,ol:Int,ot:Int,or:Int,ob:Int){
+                v.removeOnLayoutChangeListener(this);action()
+            }
+        })
     }
     private fun restoreLayout(){
         val raw=try{JSONArray(prefs.getString("layout","[]"))}catch(_:Exception){JSONArray()}
@@ -593,7 +630,7 @@ class NativeDeskActivity:Activity(){
         page.addView(LinearLayout(this).apply{addView(list,LinearLayout.LayoutParams(0,-1,1f));addView(rail,LinearLayout.LayoutParams(dp(25),-1))},LinearLayout.LayoutParams(-1,0,1f))
         refreshAppList?.invoke()
         val searchPage=page
-        val delay=if(outgoingPage!=null)pageDuration else 0L
+        val delay=if(outgoingPage!=null)pageDuration+32L else 0L
         animatePage()
         if(keyboard){search.requestFocus();search.postDelayed({if(currentPage=="apps"&&page===searchPage&&search.isAttachedToWindow)(getSystemService(INPUT_METHOD_SERVICE)as InputMethodManager).showSoftInput(search,InputMethodManager.SHOW_IMPLICIT)},delay)}else page.requestFocus()
     }
@@ -608,6 +645,7 @@ class NativeDeskActivity:Activity(){
     override fun dispatchTouchEvent(e:MotionEvent):Boolean{
         if(e.actionMasked==MotionEvent.ACTION_DOWN)blockedTouch=outgoingPage!=null
         if(blockedTouch)return true
+        if(e.actionMasked==MotionEvent.ACTION_DOWN)consumedSwipe=false
         if(editingId!=null)return super.dispatchTouchEvent(e)
         when(e.actionMasked){
             MotionEvent.ACTION_DOWN->{
@@ -630,6 +668,7 @@ class NativeDeskActivity:Activity(){
                     val candidate=NativeDeskGestures.classify(dx,dy,dp(24).toFloat(),currentPage=="home")
                     if(candidate!=DeskGesture.NONE&&(candidate!=DeskGesture.SEARCH||verticalAllowed)){
                         swipePreview=candidate
+                        consumedSwipe=true
                         val cancel=MotionEvent.obtain(e);cancel.action=MotionEvent.ACTION_CANCEL
                         super.dispatchTouchEvent(cancel);cancel.recycle()
                     }
@@ -657,6 +696,7 @@ class NativeDeskActivity:Activity(){
                 if(swipePreview!=DeskGesture.NONE){cancelSwipePreview();return true}
             }
         }
+        if(consumedSwipe)return true
         return super.dispatchTouchEvent(e)
     }
     private fun cancelSwipePreview(){
@@ -704,7 +744,7 @@ class NativeDeskActivity:Activity(){
     private fun loadWallpaper(value:String){
         wallpaper.load(value){b,accent->
             background.setImageBitmap(b);wallpaperBitmap?.recycle();wallpaperBitmap=b;wallpaperAccent=accent;refreshTheme()
-            if(currentPage=="home")showHome()
+            if(currentPage=="home"){if(outgoingPage!=null)deferredWallpaperRefresh=true else showHome()}
         }
     }
     override fun onActivityResult(request:Int,result:Int,data:Intent?){
