@@ -54,6 +54,9 @@ class NativeDeskActivity:Activity(){
     private lateinit var root:FrameLayout
     private lateinit var background:ImageView
     private lateinit var page:LinearLayout
+    private var outgoingPage:LinearLayout?=null
+    private var pageMotion=0f
+    private val pageDuration=220L
     private lateinit var grid:WidgetGrid
     private lateinit var editor:NativeWidgetEditor
     private var editingId:String?=null
@@ -143,16 +146,49 @@ class NativeDeskActivity:Activity(){
         root=FrameLayout(this)
         background=ImageView(this).apply{scaleType=ImageView.ScaleType.CENTER_CROP;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO}
         root.addView(background,FrameLayout.LayoutParams(-1,-1))
-        page=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;isFocusableInTouchMode=true}
+        page=createPage()
         root.addView(page,FrameLayout.LayoutParams(-1,-1))
-        ViewCompat.setOnApplyWindowInsetsListener(page){v,i->
+        setContentView(root);editor=NativeWidgetEditor(root,::nativeEditAction);showHome();loadWallpaper(wallpaper.selection())
+        if(android.os.Build.VERSION.SDK_INT>=33)onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT){if(editingId!=null){finishEdit(false)}else if(currentPage!="home"){hideKeyboard();showHome()}else finish()}
+        ViewCompat.requestApplyInsets(page)
+    }
+    private fun createPage()=LinearLayout(this).apply{
+        orientation=LinearLayout.VERTICAL;isFocusableInTouchMode=true
+        ViewCompat.setOnApplyWindowInsetsListener(this){v,i->
             val b=i.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime=i.getInsets(WindowInsetsCompat.Type.ime())
             v.setPadding(b.left+dp(12),b.top+dp(8),b.right+dp(12),maxOf(b.bottom,ime.bottom)+dp(8));i
         }
-        setContentView(root);editor=NativeWidgetEditor(root,::nativeEditAction);showHome();loadWallpaper(wallpaper.selection())
-        if(android.os.Build.VERSION.SDK_INT>=33)onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT){if(editingId!=null){finishEdit(false)}else if(currentPage!="home"){hideKeyboard();showHome()}else finish()}
+    }
+    private fun settlePage(){
+        val old=outgoingPage
+        outgoingPage=null
+        if(old!=null){old.animate().cancel();root.removeView(old)}
+        page.animate().cancel();page.translationX=0f
+    }
+    private fun beginPage(target:String){
+        val previous=currentPage
+        settlePage()
+        if(previous==target||root.width==0){currentPage=target;page.removeAllViews();return}
+        val old=page
+        pageMotion=if(target=="news"||previous=="apps")-root.width.toFloat() else root.width.toFloat()
+        page=createPage()
+        page.translationX=pageMotion
+        outgoingPage=old
+        old.clearFocus()
+        old.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        root.addView(page,root.indexOfChild(old)+1,FrameLayout.LayoutParams(-1,-1))
+        currentPage=target
         ViewCompat.requestApplyInsets(page)
+    }
+    private fun animatePage(){
+        val old=outgoingPage?:return
+        val incoming=page
+        val easing=android.view.animation.DecelerateInterpolator()
+        old.animate().translationX(-pageMotion).setDuration(pageDuration).setInterpolator(easing).start()
+        incoming.animate().translationX(0f).setDuration(pageDuration).setInterpolator(easing).withEndAction{
+            if(page===incoming&&outgoingPage===old){outgoingPage=null;root.removeView(old)}
+        }.start()
     }
     private fun restoreLayout(){
         val raw=try{JSONArray(prefs.getString("layout","[]"))}catch(_:Exception){JSONArray()}
@@ -197,14 +233,14 @@ class NativeDeskActivity:Activity(){
     private fun showHome(){
         refreshAppList=null
         if(editingId!=null){editingId=null;editor.hide()}
-        currentPage="home";page.removeAllViews();page.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        beginPage("home");page.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         root.setBackgroundColor(theme.background);header()
         grid=WidgetGrid()
         val scroll=ScrollView(this).apply{isFillViewport=false;isVerticalScrollBarEnabled=false;addView(grid,FrameLayout.LayoutParams(-1,-2));setOnScrollChangeListener{_,_,_,_,_->positionEditor()}}
         page.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         page.add(row(control("News"){showNews()},control("Search"){showApps(true)},control("Apps"){showApps(false)}),44)
         buildTiles();updateClock();updateMedia(mediaState);updateAgenda();renderFavorites()
-        page.requestFocus()
+        page.requestFocus();animatePage()
         if(foreground){handler.removeCallbacks(ticker);handler.post(ticker);syncAudio()}
     }
     private inner class WidgetGrid:ViewGroup(this@NativeDeskActivity){
@@ -511,7 +547,7 @@ class NativeDeskActivity:Activity(){
     }
     private fun leaveHome(){refreshAppList=null;if(editingId!=null){saveLayout();editingId=null;editor.hide()};handler.removeCallbacks(ticker);acoustics.stop();spectrum.stop()}
     private fun showApps(keyboard:Boolean){
-        leaveHome();currentPage="apps";page.removeAllViews();page.setBackgroundColor(theme.background)
+        leaveHome();beginPage("apps");page.setBackgroundColor(theme.background)
         page.add(control("‹ Home"){hideKeyboard();showHome()},40)
         val search=EditText(this).apply{hint="Search installed apps";setTextColor(theme.ink);setHintTextColor(theme.muted);setSingleLine(true)}
         page.add(search,48)
@@ -538,13 +574,17 @@ class NativeDeskActivity:Activity(){
         for(ch in ('A'..'Z').toList()+'#')rail.addView(text(ch.toString(),10f).apply{gravity=Gravity.CENTER;setOnClickListener{val i=NativeCatalog.index(filtered,ch);if(i>=0)list.setSelection(i)}},LinearLayout.LayoutParams(dp(25),0,1f))
         page.addView(LinearLayout(this).apply{addView(list,LinearLayout.LayoutParams(0,-1,1f));addView(rail,LinearLayout.LayoutParams(dp(25),-1))},LinearLayout.LayoutParams(-1,0,1f))
         refreshAppList?.invoke()
-        if(keyboard){search.requestFocus();search.post{if(currentPage=="apps"&&search.isAttachedToWindow)(getSystemService(INPUT_METHOD_SERVICE)as InputMethodManager).showSoftInput(search,InputMethodManager.SHOW_IMPLICIT)}}else page.requestFocus()
+        val searchPage=page
+        val delay=if(outgoingPage!=null)pageDuration else 0L
+        animatePage()
+        if(keyboard){search.requestFocus();search.postDelayed({if(currentPage=="apps"&&page===searchPage&&search.isAttachedToWindow)(getSystemService(INPUT_METHOD_SERVICE)as InputMethodManager).showSoftInput(search,InputMethodManager.SHOW_IMPLICIT)},delay)}else page.requestFocus()
     }
     private fun showNews(){
-        leaveHome();currentPage="news";page.removeAllViews();page.setBackgroundColor(theme.background)
+        leaveHome();beginPage("news");page.setBackgroundColor(theme.background)
         page.add(control("‹ Home"){showHome()},44);page.add(text("Audio industry news",22f),48)
         page.add(text("Native feed migration is pending. The existing launcher remains available.",14f),70)
         page.add(control("Open existing launcher"){startActivity(Intent(this,MainActivity::class.java))},48)
+        page.requestFocus();animatePage()
     }
     private fun hideKeyboard(){(getSystemService(INPUT_METHOD_SERVICE)as InputMethodManager).hideSoftInputFromWindow(page.windowToken,0)}
     override fun dispatchTouchEvent(e:MotionEvent):Boolean{
@@ -631,7 +671,7 @@ class NativeDeskActivity:Activity(){
         if(request==72){if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED){splOn=false;micOn=false;fftOn=false};if(currentPage=="home")showHome()}
     }
     override fun onResume(){super.onResume();foreground=true;refreshApps();agenda.refresh();if(currentPage=="home"){handler.removeCallbacks(ticker);handler.post(ticker);syncAudio()}}
-    override fun onPause(){foreground=false;notificationStamp="";if(currentPage=="home"){renderFavorites();leaveHome()}else{handler.removeCallbacks(ticker);acoustics.stop();spectrum.stop()};super.onPause()}
+    override fun onPause(){settlePage();foreground=false;notificationStamp="";if(currentPage=="home"){renderFavorites();leaveHome()}else{handler.removeCallbacks(ticker);acoustics.stop();spectrum.stop()};super.onPause()}
     override fun onBackPressed(){if(editingId!=null){finishEdit(false);return};if(currentPage!="home"){hideKeyboard();showHome()}else super.onBackPressed()}
-    override fun onDestroy(){if(::editor.isInitialized)editor.close();closed=true;generation++;handler.removeCallbacksAndMessages(null);acoustics.stop();spectrum.close();agenda.close();apps.close();wallpaper.close();systemWallpaper.close();background.setImageDrawable(null);wallpaperBitmap?.recycle();super.onDestroy()}
+    override fun onDestroy(){settlePage();if(::editor.isInitialized)editor.close();closed=true;generation++;handler.removeCallbacksAndMessages(null);acoustics.stop();spectrum.close();agenda.close();apps.close();wallpaper.close();systemWallpaper.close();background.setImageDrawable(null);wallpaperBitmap?.recycle();super.onDestroy()}
 }
