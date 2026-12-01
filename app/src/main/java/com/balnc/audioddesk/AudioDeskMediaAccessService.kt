@@ -2,16 +2,22 @@ package com.balnc.audioddesk
 
 import android.app.Notification
 import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
 
 /**
  * User-granted Android notification listener: media-session permission gateway,
  * plus optional Live Tile notification COUNTS on the launcher Home screen.
- * Never extracts titles, message text, contact names or notification extras.
- * Does not persist notifications or send notification data over the network.
+ * Explicitly enabled recent-app previews may inspect active notification content
+ * locally through NativeRecentNotifications. Nothing is persisted or uploaded.
  */
 class AudioDeskMediaAccessService : NotificationListenerService() {
     companion object {
         @Volatile private var connectedService: AudioDeskMediaAccessService? = null
+
+        internal fun activeEntries():List<StatusBarNotification>{
+            val service=connectedService?:return emptyList()
+            return try{service.activeNotifications?.toList().orEmpty()}catch(_:Exception){emptyList()}
+        }
 
         fun activeCounts(packages: Set<String>): Map<String, Int> {
             val service = connectedService ?: return emptyMap()
